@@ -8,12 +8,22 @@ const Duration _kConnectTimeout = Duration(milliseconds: 300);
 const Duration _kHttpTimeout = Duration(seconds: 1);
 const int _kMaxConcurrent = 50;
 
-/// Discover the local /24 subnet's Hikvision cameras.
+/// Discover Hikvision cameras across every local LAN interface — including
+/// VPN tunnels (SSTP/OpenVPN/WireGuard/Tailscale), not just Wi-Fi. Each
+/// interface's /24 subnet is scanned.
 Future<List<String>> scan() async {
-  final localIp = await _localIp();
-  if (localIp == null) return [];
-  final prefix = localIp.split('.').sublist(0, 3).join('.');
-  final hosts = [for (int i = 1; i <= 254; i++) '$prefix.$i'];
+  final ips = await _localIps();
+  if (ips.isEmpty) return [];
+  final subnets = <String>{};
+  for (final ip in ips) {
+    subnets.add(ip.split('.').sublist(0, 3).join('.'));
+  }
+  final hosts = <String>[];
+  for (final prefix in subnets) {
+    for (int i = 1; i <= 254; i++) {
+      hosts.add('$prefix.$i');
+    }
+  }
   final found = <String>[];
   await _runPool(hosts, _kMaxConcurrent, (String ip) async {
     if (await _isOpen(ip) && await _isHikvision(ip)) found.add(ip);
@@ -22,8 +32,9 @@ Future<List<String>> scan() async {
   return found;
 }
 
-/// Local LAN IPv4, no permissions required. Falls back to network_info_plus.
-Future<String?> _localIp() async {
+/// All LAN IPv4 addresses across all interfaces (Wi-Fi + VPN), no permissions.
+Future<List<String>> _localIps() async {
+  final out = <String>[];
   try {
     final ifaces = await NetworkInterface.list(
       type: InternetAddressType.IPv4,
@@ -31,27 +42,35 @@ Future<String?> _localIp() async {
     );
     for (final iface in ifaces) {
       for (final addr in iface.addresses) {
-        if (_isLan(addr.address)) return addr.address;
+        if (_isLan(addr.address) && !out.contains(addr.address)) {
+          out.add(addr.address);
+        }
       }
     }
   } catch (_) {
     // fall through to the plugin
   }
-  try {
-    final ip = await NetworkInfo().getWifiIP();
-    if (ip != null && ip.isNotEmpty && _isLan(ip)) return ip;
-  } catch (_) {}
-  return null;
+  if (out.isEmpty) {
+    try {
+      final ip = await NetworkInfo().getWifiIP();
+      if (ip != null && ip.isNotEmpty && _isLan(ip)) out.add(ip);
+    } catch (_) {}
+  }
+  return out;
 }
 
 bool _isLan(String ip) {
   if (ip.startsWith('127.')) return false;
-  if (ip.startsWith('169.254.')) return false;
+  if (ip.startsWith('169.254.')) return false; // link-local
   if (ip.startsWith('192.168.')) return true;
   if (ip.startsWith('10.')) return true;
   if (ip.startsWith('172.')) {
     final second = int.tryParse(ip.split('.')[1]) ?? -1;
-    if (second >= 16 && second <= 31) return true;
+    if (second >= 16 && second <= 31) return true; // private
+  }
+  if (ip.startsWith('100.')) {
+    final second = int.tryParse(ip.split('.')[1]) ?? -1;
+    if (second >= 64 && second <= 127) return true; // CGNAT / Tailscale / VPN
   }
   return false;
 }
@@ -90,7 +109,9 @@ Future<bool> _isHikvision(String ip) async {
         .get(Uri.parse('http://$ip/ISAPI/System/deviceInfo'))
         .timeout(_kHttpTimeout);
     if (r.statusCode == 401 &&
-        (r.headers['www-authenticate'] ?? '').toLowerCase().contains('digest')) {
+        (r.headers['www-authenticate'] ?? '')
+            .toLowerCase()
+            .contains('digest')) {
       return true;
     }
     if (r.statusCode == 200 && _looksLikeIsapi(r)) return true;
