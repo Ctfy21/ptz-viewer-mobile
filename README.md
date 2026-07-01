@@ -1,6 +1,6 @@
 # PTZ Viewer Mobile
 
-Мобильная (Android) версия приложения для управления PTZ-камерами Hikvision по локальной сети. Полный аналог десктопного [PTZ Viewer](https://github.com/Ctfy21/ptz-viewer): поиск камер в подсети, авторизация, живое видео со субстрима и управление поворотом/наклоном/зумом/фокусом нажатием с удержанием.
+Мобильная (Android + iOS) версия приложения для управления PTZ-камерами Hikvision по локальной сети. Полный аналог десктопного [PTZ Viewer](https://github.com/Ctfy21/ptz-viewer): поиск камер в подсети, авторизация, живое видео со субстрима и управление поворотом/наклоном/зумом/фокусом нажатием с удержанием.
 
 ## Возможности
 
@@ -20,8 +20,8 @@
 
 ## Требования
 
-- Android-телефон (arm64-v8a или armeabi-v7a) и Hikvision-камера, подключённые к **одной Wi-Fi-сети**.
-- На телефоне разрешена установка APK из неизвестных источников.
+- Android-телефон (arm64-v8a или armeabi-v7a) **или** iPhone (iOS 13+) и Hikvision-камера, подключённые к **одной Wi-Fi-сети**.
+- На Android-телефоне разрешена установка APK из неизвестных источников.
 - Камера: включён ISAPI (по умолчанию), открыт порт 80 (HTTP) и 554 (RTSP).
 
 ## Установка
@@ -44,6 +44,8 @@
 
 ## Сборка из исходников
 
+### Android (на любой ОС)
+
 ```bash
 flutter pub get
 flutter run                # на подключённом телефоне (USB-отладка)
@@ -52,9 +54,27 @@ flutter build apk --release --split-per-abi --target-platform=android-arm64
 flutter build apk --release --split-per-abi --target-platform=android-arm
 ```
 
-Требуется Flutter 3.x + Android SDK (Android toolchain). Проверьте окружение: `flutter doctor`.
+Требуется Flutter 3.x + Android SDK. Проверьте окружение: `flutter doctor`.
+
+### iOS (только на macOS + Xcode)
+
+> iOS нельзя собрать на Windows/Linux — нужен Mac с Xcode и CocoaPods.
+
+```bash
+flutter pub get
+cd ios && pod install && cd ..     # ставит media_kit и остальные поды
+open ios/Runner.xcworkspace         # в Xcode задайте Signing & Capabilities
+flutter run -d <ios-device-id>      # или: flutter build ios --release
+```
+
+В Xcode: откройте `ios/Runner.xcworkspace` → Runner → **Signing & Capabilities** → выберите вашу команду (Team) и при необходимости измените Bundle Identifier (например, `com.ptzviewer.ptzviewermobile`) на уникальный. Запускайте только через `.xcworkspace` (не `.xcodeproj`) — иначе поды не подхватятся.
+
+Сборка на реальном устройстве требует Apple ID (бесплатного хватит на 7 дней, платного — для постоянной установки). Симулятор использует сеть хоста — RTSP и поиск по локальной сети тестируйте на **реальном iPhone**.
 
 ## Изменения
+
+### v1.2.0
+- **Поддержка iOS (iOS 13+)**: добавлена платформа iOS — проект Xcode, `Podfile` (`media_kit`/libmpv), `Info.plist` (ATS/cleartext, доступ к локальной сети, локация), имя приложения «PTZ Viewer». UI адаптирован под вырезы/Home-индикатор (`SafeArea`). На iOS VPN-маршруты не определяются нативно (системного API нет) — используйте глубокий поиск («радар») или ручной ввод подсети («+»); найдённые подсети сохраняются.
 
 ### v1.1.2
 - **Стабильность потока**: принудительное программное декодирование (`hwdec=no`) — убран бесконечный цикл «Could not open codec.» / рестартов на Hikvision-субстримах; звук отключён (`audio=no`).
@@ -80,6 +100,7 @@ lib/
     credentials_dialog.dart    # диалог логина с проверкой пароля
     ptz_panel.dart             # PTZ/Zoom/Focus, press-and-hold
 android/app/src/main/kotlin/.../MainActivity.kt   # MethodChannel: VPN-маршруты через ConnectivityManager
+ios/Runner/Info.plist                              # ATS (cleartext), NSLocalNetworkUsageDescription, имя, ориентации
 ```
 
 Сервисные модули не знают про Flutter; только `ui/*` и `main.dart` зависят от виджетов.
@@ -96,6 +117,13 @@ android/app/src/main/kotlin/.../MainActivity.kt   # MethodChannel: VPN-марш�
 ## Android-разрешения
 
 `INTERNET`, `ACCESS_WIFI_STATE`, `ACCESS_NETWORK_STATE` + `usesCleartextTraffic="true"` (HTTP/RTSP без шифрования по локальной сети). Доступ к локальному IP берётся через `NetworkInterface.list` из `dart:io` — это **не требует** runtime-permission на локацию (в отличие от некоторых WiFi-плагинов).
+
+## iOS-особенности
+
+- **Разрешения** (`ios/Runner/Info.plist`): `NSLocalNetworkUsageDescription` — доступ к локальной сети (iOS 14+ покажет системный запрос при первом поиске камер); `NSAppTransportSecurity → NSAllowsArbitraryLoads = true` — нешифрованные HTTP (ISAPI) и RTSP к IP-адресам камер; `NSLocationWhenInUseUsageDescription` — запас для определения Wi-Fi IP (обычно не требуется, IP берётся через `NetworkInterface.list`).
+- **Минимальная версия iOS**: 13.0 (соответствует движку Flutter и `media_kit`, который поддерживает iOS 9+).
+- **VPN-поиск на iOS**: iOS не открывает приложению таблицу маршрутов, поэтому нативное определение VPN-маршрутов (как `ConnectivityManager` на Android) недоступно — вызов метод-канала просто возвращает пусто и приложение откатывается на фолбэк. Используйте **«радар»** (глубокий поиск `192.168.0.0/16`) или **«+»** (ручной ввод подсети) — найдённые/введённые подсети сохраняются и перепроверяются при обновлении. Сами локальные интерфейсы (включая VPN-туннели) сканируются автоматически через `NetworkInterface.list`.
+- **UI**: Material-тема работает на обеих платформах; добавлен `SafeArea` снизу, чтобы PTZ-панель не перекрывалась индикатором Home.
 
 ## Отличия от десктопа
 

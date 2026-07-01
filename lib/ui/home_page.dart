@@ -117,8 +117,9 @@ class _HomePageState extends State<HomePage> {
           controller: ctrl,
           autofocus: true,
           keyboardType: TextInputType.number,
-          decoration:
-              const InputDecoration(hintText: '10.8.0.1  или  10.8.0.0/24'),
+          decoration: const InputDecoration(
+            hintText: '10.8.0.1  или  10.8.0.0/24',
+          ),
         ),
         actions: [
           TextButton(
@@ -174,7 +175,9 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       _cameras = merged;
       _scanning = false;
-      _status = found.isEmpty ? 'Камеры не найдены' : 'Найдено камер: ${merged.length}';
+      _status = found.isEmpty
+          ? 'Камеры не найдены'
+          : 'Найдено камер: ${merged.length}';
     });
   }
 
@@ -223,7 +226,9 @@ class _HomePageState extends State<HomePage> {
         content: TextField(
           controller: ctrl,
           autofocus: true,
-          decoration: const InputDecoration(hintText: 'Например: Вход, Парковка…'),
+          decoration: const InputDecoration(
+            hintText: 'Например: Вход, Парковка…',
+          ),
         ),
         actions: [
           TextButton(
@@ -241,7 +246,9 @@ class _HomePageState extends State<HomePage> {
     await CameraStore.setName(ip, name);
     await _loadNames();
     if (mounted) {
-      setState(() => _status = name.isEmpty ? 'Имя сброшено' : 'Имя сохранено: $name');
+      setState(
+        () => _status = name.isEmpty ? 'Имя сброшено' : 'Имя сохранено: $name',
+      );
     }
   }
 
@@ -379,129 +386,135 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('PTZ Viewer')),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(8),
-            child: Row(
-              children: [
-                Expanded(
-                  flex: 2,
-                  child: InkWell(
-                    onTap: _scanning ? null : _pickCamera,
-                    child: InputDecorator(
-                      decoration: const InputDecoration(
-                        isDense: true,
-                        contentPadding:
-                            EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        border: OutlineInputBorder(),
-                      ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              (() {
-                                final sel = _selectedIp;
-                                return sel == null
-                                    ? 'Выберите камеру'
-                                    : _displayName(sel);
-                              })(),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          const Icon(Icons.arrow_drop_down),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                IconButton(
-                  onPressed: _scanning ? null : _scan,
-                  icon: _scanning
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.refresh),
-                  tooltip: 'Обновить (авто-поиск)',
-                ),
-                IconButton(
-                  onPressed: _scanning ? null : _scanSubnetDialog,
-                  icon: const Icon(Icons.add),
-                  tooltip: 'Сканировать подсеть (VPN)',
-                ),
-                IconButton(
-                  onPressed: _scanning ? null : _deepScan,
-                  icon: const Icon(Icons.radar),
-                  tooltip: 'Глубокий поиск 192.168.0.0/16 (VPN)',
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  flex: 3,
-                  child: Text(_status, overflow: TextOverflow.ellipsis),
-                ),
-              ],
-            ),
-          ),
-          if (_camera != null)
+      body: SafeArea(
+        top: false,
+        bottom: true,
+        child: Column(
+          children: [
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              padding: const EdgeInsets.all(8),
               child: Row(
                 children: [
-                  const Icon(Icons.videocam, size: 18),
-                  const SizedBox(width: 6),
                   Expanded(
-                    child: Text(
-                      _displayName(_camera!.host),
-                      overflow: TextOverflow.ellipsis,
+                    flex: 2,
+                    child: InkWell(
+                      onTap: _scanning ? null : _pickCamera,
+                      child: InputDecorator(
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          contentPadding: EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          border: OutlineInputBorder(),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                (() {
+                                  final sel = _selectedIp;
+                                  return sel == null
+                                      ? 'Выберите камеру'
+                                      : _displayName(sel);
+                                })(),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const Icon(Icons.arrow_drop_down),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                   IconButton(
-                    icon: const Icon(Icons.edit, size: 20),
-                    tooltip: 'Задать имя камеры',
-                    onPressed: _editCameraName,
+                    onPressed: _scanning ? null : _scan,
+                    icon: _scanning
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.refresh),
+                    tooltip: 'Обновить (авто-поиск)',
+                  ),
+                  IconButton(
+                    onPressed: _scanning ? null : _scanSubnetDialog,
+                    icon: const Icon(Icons.add),
+                    tooltip: 'Сканировать подсеть (VPN)',
+                  ),
+                  IconButton(
+                    onPressed: _scanning ? null : _deepScan,
+                    icon: const Icon(Icons.radar),
+                    tooltip: 'Глубокий поиск 192.168.0.0/16 (VPN)',
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 3,
+                    child: Text(_status, overflow: TextOverflow.ellipsis),
                   ),
                 ],
               ),
             ),
-          Expanded(
-            child: Container(
-              color: Colors.black,
-              alignment: Alignment.center,
-              child: _controller == null
-                  ? const Text(
-                      'Нет видео',
-                      style: TextStyle(color: Colors.white54),
-                    )
-                  : Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        Video(
-                          controller: _controller!,
-                          controls: NoVideoControls,
-                        ),
-                        if (_signalLost)
-                          const Positioned(
-                            left: 8,
-                            top: 8,
-                            child: Text(
-                              'Нет сигнала',
-                              style: TextStyle(
-                                color: Colors.redAccent,
-                                backgroundColor: Colors.black54,
+            if (_camera != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: Row(
+                  children: [
+                    const Icon(Icons.videocam, size: 18),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        _displayName(_camera!.host),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.edit, size: 20),
+                      tooltip: 'Задать имя камеры',
+                      onPressed: _editCameraName,
+                    ),
+                  ],
+                ),
+              ),
+            Expanded(
+              child: Container(
+                color: Colors.black,
+                alignment: Alignment.center,
+                child: _controller == null
+                    ? const Text(
+                        'Нет видео',
+                        style: TextStyle(color: Colors.white54),
+                      )
+                    : Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Video(
+                            controller: _controller!,
+                            controls: NoVideoControls,
+                          ),
+                          if (_signalLost)
+                            const Positioned(
+                              left: 8,
+                              top: 8,
+                              child: Text(
+                                'Нет сигнала',
+                                style: TextStyle(
+                                  color: Colors.redAccent,
+                                  backgroundColor: Colors.black54,
+                                ),
                               ),
                             ),
-                          ),
-                      ],
-                    ),
+                        ],
+                      ),
+              ),
             ),
-          ),
-          PtzPanel(
-            camera: _camera,
-            onStatus: (s) => setState(() => _status = s),
-          ),
-        ],
+            PtzPanel(
+              camera: _camera,
+              onStatus: (s) => setState(() => _status = s),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -557,9 +570,10 @@ class _CameraPickerDialogState extends State<_CameraPickerDialog> {
               padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
               child: Row(
                 children: [
-                  const Text('Выберите камеру',
-                      style:
-                          TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+                  const Text(
+                    'Выберите камеру',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+                  ),
                   const Spacer(),
                   IconButton(
                     icon: const Icon(Icons.close),
@@ -595,11 +609,15 @@ class _CameraPickerDialogState extends State<_CameraPickerDialog> {
                             selected
                                 ? Icons.radio_button_checked
                                 : Icons.radio_button_unchecked,
-                            color: selected ? Theme.of(context).colorScheme.primary : null,
+                            color: selected
+                                ? Theme.of(context).colorScheme.primary
+                                : null,
                           ),
                           title: Text(_label(ip)),
-                          subtitle: Text(ip,
-                              style: const TextStyle(fontSize: 12)),
+                          subtitle: Text(
+                            ip,
+                            style: const TextStyle(fontSize: 12),
+                          ),
                           onTap: () => Navigator.of(context).pop(ip),
                         );
                       },

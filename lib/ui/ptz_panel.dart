@@ -25,17 +25,18 @@ const Map<String, _Vec> _kDirections = {
 };
 
 const Map<String, String> _kArrow = {
-  'nw': '↖', 'n': '↑', 'ne': '↗',
-  'w': '←', 'e': '→',
-  'sw': '↙', 's': '↓', 'se': '↘',
+  'nw': '↖',
+  'n': '↑',
+  'ne': '↗',
+  'w': '←',
+  'e': '→',
+  'sw': '↙',
+  's': '↓',
+  'se': '↘',
 };
 
 // 3x3 grid, row-major; null = center stop button.
-const List<String?> _kGrid = [
-  'nw', 'n', 'ne',
-  'w', null, 'e',
-  'sw', 's', 'se',
-];
+const List<String?> _kGrid = ['nw', 'n', 'ne', 'w', null, 'e', 'sw', 's', 'se'];
 
 class PtzPanel extends StatefulWidget {
   final HikvisionCamera? camera;
@@ -194,11 +195,7 @@ class _PtzPanelState extends State<PtzPanel> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          grid,
-          const SizedBox(width: 16),
-          side,
-        ],
+        children: [grid, const SizedBox(width: 16), side],
       ),
     );
   }

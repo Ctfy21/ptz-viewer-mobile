@@ -45,8 +45,11 @@ Future<List<String>> scan() async {
 Future<List<String>> scanDeepVpn() async {
   final prefixes = [for (int i = 0; i <= 255; i++) '192.168.$i'];
   debugPrint('[scan] deep vpn: 192.168.0.0/16 (${prefixes.length} subnets)');
-  return _scanPrefixes(prefixes,
-      concurrency: 220, connectTimeout: const Duration(milliseconds: 200));
+  return _scanPrefixes(
+    prefixes,
+    concurrency: 220,
+    connectTimeout: const Duration(milliseconds: 200),
+  );
 }
 
 /// /24 prefixes of remote LANs reachable through the active VPN, queried from
@@ -56,7 +59,9 @@ Future<List<String>> scanDeepVpn() async {
 Future<List<String>> _vpnRoutedPrefixes() async {
   try {
     const channel = MethodChannel('ptz_viewer/routes');
-    final res = await channel.invokeMethod<List<dynamic>>('getVpnRoutedPrefixes');
+    final res = await channel.invokeMethod<List<dynamic>>(
+      'getVpnRoutedPrefixes',
+    );
     final list = res?.map((e) => e.toString()).toList() ?? const <String>[];
     debugPrint('[scan] vpn-routed prefixes: $list');
     return list;
@@ -117,7 +122,9 @@ Future<List<String>> _localIps() async {
       includeLoopback: false,
     );
     for (final iface in ifaces) {
-      debugPrint('[scan] iface: ${iface.name} -> ${iface.addresses.map((a) => a.address)}');
+      debugPrint(
+        '[scan] iface: ${iface.name} -> ${iface.addresses.map((a) => a.address)}',
+      );
       for (final addr in iface.addresses) {
         if (_isLan(addr.address) && !out.contains(addr.address)) {
           out.add(addr.address);
@@ -171,7 +178,11 @@ Future<void> _runPool<T>(
 
 Future<bool> _isOpen(String ip, [Duration timeout = _kConnectTimeout]) async {
   try {
-    final socket = await Socket.connect(InternetAddress(ip), 80, timeout: timeout);
+    final socket = await Socket.connect(
+      InternetAddress(ip),
+      80,
+      timeout: timeout,
+    );
     socket.destroy();
     return true;
   } catch (_) {
@@ -185,9 +196,9 @@ Future<bool> _isHikvision(String ip) async {
         .get(Uri.parse('http://$ip/ISAPI/System/deviceInfo'))
         .timeout(_kHttpTimeout);
     if (r.statusCode == 401 &&
-        (r.headers['www-authenticate'] ?? '')
-            .toLowerCase()
-            .contains('digest')) {
+        (r.headers['www-authenticate'] ?? '').toLowerCase().contains(
+          'digest',
+        )) {
       return true;
     }
     if (r.statusCode == 200 && _looksLikeIsapi(r)) return true;

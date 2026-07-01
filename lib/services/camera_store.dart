@@ -25,7 +25,8 @@ class CameraStore {
       if (!key.startsWith(_kPrefix)) continue;
       final ip = key.substring(_kPrefix.length);
       out[ip] = Credentials.fromJson(
-          jsonDecode(prefs.getString(key)!) as Map<String, dynamic>);
+        jsonDecode(prefs.getString(key)!) as Map<String, dynamic>,
+      );
     }
     return out;
   }
@@ -35,7 +36,9 @@ class CameraStore {
   static Future<void> save(String ip, String user, String password) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
-        '$_kPrefix$ip', jsonEncode(Credentials(user, password).toJson()));
+      '$_kPrefix$ip',
+      jsonEncode(Credentials(user, password).toJson()),
+    );
   }
 
   static Future<Map<String, String>> loadNames() async {
@@ -75,13 +78,17 @@ class CameraStore {
 
   static Future<void> addSubnet(String prefix) async {
     final prefs = await SharedPreferences.getInstance();
-    final set = <String>{...(prefs.getStringList(_kSubnetsKey) ?? <String>[]), prefix};
+    final set = <String>{
+      ...(prefs.getStringList(_kSubnetsKey) ?? <String>[]),
+      prefix,
+    };
     await prefs.setStringList(_kSubnetsKey, set.toList());
   }
 
   static Future<void> removeSubnet(String prefix) async {
     final prefs = await SharedPreferences.getInstance();
-    final set = <String>{...(prefs.getStringList(_kSubnetsKey) ?? <String>[])}..remove(prefix);
+    final set = <String>{...(prefs.getStringList(_kSubnetsKey) ?? <String>[])}
+      ..remove(prefix);
     await prefs.setStringList(_kSubnetsKey, set.toList());
   }
 }

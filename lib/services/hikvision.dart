@@ -54,8 +54,11 @@ class HikvisionCamera {
     }
     http.Response r;
     try {
-      r = await _digestRequest('GET', _deviceInfoPath, body: null)
-          .timeout(_kAuthTimeout);
+      r = await _digestRequest(
+        'GET',
+        _deviceInfoPath,
+        body: null,
+      ).timeout(_kAuthTimeout);
     } catch (_) {
       authError = _kUnreachable;
       return false;
@@ -144,8 +147,9 @@ class HikvisionCamera {
     }
 
     final buf = StringBuffer(
-        'Digest username="$user", realm="$realm", nonce="$nonce", '
-        'uri="$path", response="$response"');
+      'Digest username="$user", realm="$realm", nonce="$nonce", '
+      'uri="$path", response="$response"',
+    );
     if (chosenQop.isNotEmpty) {
       buf.write(', qop=$chosenQop, nc=$nc, cnonce="$cnonce"');
     }
