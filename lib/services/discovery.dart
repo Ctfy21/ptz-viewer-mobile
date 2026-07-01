@@ -1,8 +1,12 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:network_info_plus/network_info_plus.dart';
+
+import 'camera_store.dart';
 
 const Duration _kConnectTimeout = Duration(milliseconds: 300);
 const Duration _kHttpTimeout = Duration(seconds: 1);
@@ -13,12 +17,53 @@ const int _kMaxConcurrent = 50;
 /// interface's /24 subnet is scanned.
 Future<List<String>> scan() async {
   final ips = await _localIps();
+  debugPrint('[scan] local ips: $ips');
   final prefixes = <String>{};
   for (final ip in ips) {
     final p = prefixOf(ip);
     if (p != null) prefixes.add(p);
   }
+  // Add remote LAN subnets routed through the active VPN (e.g. 192.168.42.0/24
+  // behind a tun0 tunnel) — discovered via the native ConnectivityManager.
+  final vpn = await _vpnRoutedPrefixes();
+  prefixes.addAll(vpn);
+  // Include user-saved subnets (from a previous deep scan or manual "+") so
+  // remote LANs behind a full-tunnel VPN stay discoverable on every refresh.
+  final saved = await CameraStore.loadSubnets();
+  prefixes.addAll(saved);
+  debugPrint('[scan] saved subnets: $saved');
+  debugPrint('[scan] prefixes: $prefixes');
   return _scanPrefixes(prefixes.toList());
+}
+
+/// Deep scan of the entire 192.168.0.0/16 range (all 256 /24 subnets) — for
+/// finding cameras on remote LANs behind a full-tunnel VPN, where the remote
+/// subnet isn't exposed as a specific route and thus isn't auto-detected.
+/// Slower (~1 min) than [scan]; used on-demand. The caller should persist the
+/// /24 of any found camera (CameraStore.addSubnet) so later refreshes only
+/// re-scan that subnet instead of the whole /16.
+Future<List<String>> scanDeepVpn() async {
+  final prefixes = [for (int i = 0; i <= 255; i++) '192.168.$i'];
+  debugPrint('[scan] deep vpn: 192.168.0.0/16 (${prefixes.length} subnets)');
+  return _scanPrefixes(prefixes,
+      concurrency: 220, connectTimeout: const Duration(milliseconds: 200));
+}
+
+/// /24 prefixes of remote LANs reachable through the active VPN, queried from
+/// the native side (MainActivity.kt) over the "ptz_viewer/routes" method
+/// channel. Returns [] if there's no VPN, the platform is too old, or anything
+/// fails — the caller then relies on local-IP subnets + manual "+" entry.
+Future<List<String>> _vpnRoutedPrefixes() async {
+  try {
+    const channel = MethodChannel('ptz_viewer/routes');
+    final res = await channel.invokeMethod<List<dynamic>>('getVpnRoutedPrefixes');
+    final list = res?.map((e) => e.toString()).toList() ?? const <String>[];
+    debugPrint('[scan] vpn-routed prefixes: $list');
+    return list;
+  } catch (e) {
+    debugPrint('[scan] vpn-routed prefixes error: $e');
+    return const <String>[];
+  }
 }
 
 /// Scan a specific /24 subnet, entered as any IP in it (e.g. "10.8.0.1")
@@ -26,11 +71,16 @@ Future<List<String>> scan() async {
 /// subnets that auto-detection missed.
 Future<List<String>> scanSubnet(String ipOrPrefix) {
   final p = prefixOf(ipOrPrefix);
+  debugPrint('[scan] scanSubnet("$ipOrPrefix") -> prefix=$p');
   if (p == null) return Future.value(<String>[]);
   return _scanPrefixes([p]);
 }
 
-Future<List<String>> _scanPrefixes(List<String> prefixes) async {
+Future<List<String>> _scanPrefixes(
+  List<String> prefixes, {
+  int concurrency = _kMaxConcurrent,
+  Duration connectTimeout = _kConnectTimeout,
+}) async {
   final hosts = <String>[];
   for (final prefix in prefixes) {
     for (int i = 1; i <= 254; i++) {
@@ -38,10 +88,13 @@ Future<List<String>> _scanPrefixes(List<String> prefixes) async {
     }
   }
   final found = <String>[];
-  await _runPool(hosts, _kMaxConcurrent, (String ip) async {
-    if (await _isOpen(ip) && await _isHikvision(ip)) found.add(ip);
+  await _runPool(hosts, concurrency, (String ip) async {
+    if (await _isOpen(ip, connectTimeout) && await _isHikvision(ip)) {
+      found.add(ip);
+    }
   });
   found.sort(_ipCompare);
+  debugPrint('[scan] found: $found');
   return found;
 }
 
@@ -64,14 +117,15 @@ Future<List<String>> _localIps() async {
       includeLoopback: false,
     );
     for (final iface in ifaces) {
+      debugPrint('[scan] iface: ${iface.name} -> ${iface.addresses.map((a) => a.address)}');
       for (final addr in iface.addresses) {
         if (_isLan(addr.address) && !out.contains(addr.address)) {
           out.add(addr.address);
         }
       }
     }
-  } catch (_) {
-    // fall through to the plugin
+  } catch (e) {
+    debugPrint('[scan] NetworkInterface.list error: $e');
   }
   if (out.isEmpty) {
     try {
@@ -115,10 +169,9 @@ Future<void> _runPool<T>(
   await Future.wait([for (int w = 0; w < size; w++) worker()]);
 }
 
-Future<bool> _isOpen(String ip) async {
+Future<bool> _isOpen(String ip, [Duration timeout = _kConnectTimeout]) async {
   try {
-    final socket = await Socket.connect(InternetAddress(ip), 80,
-        timeout: _kConnectTimeout);
+    final socket = await Socket.connect(InternetAddress(ip), 80, timeout: timeout);
     socket.destroy();
     return true;
   } catch (_) {

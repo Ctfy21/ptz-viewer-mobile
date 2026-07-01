@@ -10,8 +10,12 @@ import '../services/hikvision.dart';
 import 'credentials_dialog.dart';
 import 'ptz_panel.dart';
 
+// Watchdog guards ONLY the initial connection: if no first frame arrives within
+// _kNoFrameTimeout of opening, the stream is reopened (up to _kMaxRestarts).
+// Once the first frame is decoded the watchdog stands down — we never restart a
+// stream that is already producing video (that was the restart-loop bug).
 const Duration _kSignalLostAfter = Duration(seconds: 3);
-const Duration _kNoFrameTimeout = Duration(seconds: 20);
+const Duration _kNoFrameTimeout = Duration(seconds: 15);
 const int _kMaxRestarts = 5;
 
 class HomePage extends StatefulWidget {
@@ -38,7 +42,7 @@ class _HomePageState extends State<HomePage> {
 
   Timer? _watchdog;
   DateTime _openedAt = DateTime.now();
-  bool _gotFrame = false;
+  bool _gotFirstFrame = false;
   int _restartCount = 0;
   bool _reopening = false;
   bool _signalLost = false;
@@ -139,13 +143,52 @@ class _HomePageState extends State<HomePage> {
     });
     final found = await discovery.scanSubnet(input);
     if (!mounted) return;
+    final pfx = discovery.prefixOf(input);
+    if (pfx != null) await CameraStore.addSubnet(pfx);
     final merged = <String>{..._cameras, ...found}.toList()..sort(_ipSort);
     setState(() {
       _cameras = merged;
       _scanning = false;
-      _status =
-          found.isEmpty ? 'В подсети камеры не найдены' : 'В подсети найдено: ${found.length}';
+      _status = found.isEmpty
+          ? 'В подсети камеры не найдены (подсеть сохранена)'
+          : 'В подсети найдено: ${found.length} (сохранено)';
     });
+  }
+
+  /// Deep scan of the whole 192.168.0.0/16 range — finds cameras on remote
+  /// LANs behind a full-tunnel VPN (where the remote subnet isn't auto-
+  /// detected). The /24 of every found camera is persisted so later refreshes
+  /// re-scan only those subnets (fast) instead of the whole /16.
+  Future<void> _deepScan() async {
+    setState(() {
+      _scanning = true;
+      _status = 'Глубокий поиск 192.168.0.0/16…';
+    });
+    final found = await discovery.scanDeepVpn();
+    if (!mounted) return;
+    for (final ip in found) {
+      final pfx = discovery.prefixOf(ip);
+      if (pfx != null) await CameraStore.addSubnet(pfx);
+    }
+    final merged = <String>{..._cameras, ...found}.toList()..sort(_ipSort);
+    setState(() {
+      _cameras = merged;
+      _scanning = false;
+      _status = found.isEmpty ? 'Камеры не найдены' : 'Найдено камер: ${merged.length}';
+    });
+  }
+
+  Future<void> _pickCamera() async {
+    if (_cameras.isEmpty) return;
+    final ip = await showDialog<String>(
+      context: context,
+      builder: (ctx) => _CameraPickerDialog(
+        cameras: _cameras,
+        names: _names,
+        selectedIp: _selectedIp,
+      ),
+    );
+    if (ip != null) _onCameraSelected(ip);
   }
 
   Future<void> _onCameraSelected(String? ip) async {
@@ -206,37 +249,55 @@ class _HomePageState extends State<HomePage> {
     await _teardownPlayer();
     final player = Player();
     final controller = VideoController(player);
-    // Best-effort low-latency tuning for RTSP over TCP.
+    // Low-latency RTSP tuning + stability fixes for Hikvision substreams:
+    //  - hwdec=no : the on-device HW H.264 decoder thrashes (release/reopen
+    //    every frame -> "Could not open codec.") on some Hikvision substreams;
+    //    software decode is stable and cheap at substream resolution.
+    //  - audio=no : PTZ viewer doesn't need audio; avoids audio-codec errors.
     try {
       final p = player.platform;
       if (p is NativePlayer) {
         await p.setProperty('profile', 'low-latency');
         await p.setProperty('cache', 'no');
         await p.setProperty('rtsp-transport', 'tcp');
+        await p.setProperty('hwdec', 'no');
+        await p.setProperty('audio', 'no');
       }
-    } catch (_) {
-      // Unknown options are harmless; playback still works.
+    } catch (e) {
+      debugPrint('[cam] tuning setProperty error: $e');
     }
 
-    _gotFrame = false;
+    _openedAt = DateTime.now();
+    _gotFirstFrame = false;
     _restartCount = 0;
     _reopening = false;
 
     _completedSub = player.stream.completed.listen((c) {
-      if (c) _reopen();
+      // Stream ended (e.g. RTSP connection dropped) -> reconnect.
+      if (c) {
+        debugPrint('[cam] completed -> reopen');
+        _reopen();
+      }
     });
-    // First decoded frame / video params -> signal is present.
+    // videoParams fires when the first frame is decoded (and on resize). We use
+    // it as the "signal present" marker and stand the watchdog down.
     _videoParamsSub = player.stream.videoParams.listen((_) {
-      _gotFrame = true;
-      _restartCount = 0;
+      if (!_gotFirstFrame) {
+        _gotFirstFrame = true;
+        _restartCount = 0; // successful connect forgives restart budget
+        debugPrint('[cam] first frame received');
+      }
       if (mounted && _signalLost) setState(() => _signalLost = false);
     });
-    _errorSub = player.stream.error.listen((_) {
-      if (mounted) setState(() => _signalLost = true);
-      _reopen();
+    // Do NOT restart on stream errors. libmpv emits transient/non-fatal errors
+    // (e.g. "Cannot seek in this stream.") during normal live-RTSP playback;
+    // restarting on them caused an infinite restart loop. Recovery is handled
+    // by the watchdog (no first frame) and the completed listener (drop).
+    _errorSub = player.stream.error.listen((e) {
+      debugPrint('[cam] stream error (non-fatal): $e');
     });
 
-    _openedAt = DateTime.now();
+    debugPrint('[cam] opening rtsp: ${cam.rtspUrl()}');
     await player.open(Media(cam.rtspUrl()));
     if (!mounted) {
       await player.dispose();
@@ -247,7 +308,7 @@ class _HomePageState extends State<HomePage> {
       _camera = cam;
       _player = player;
       _controller = controller;
-      _signalLost = false; // watchdog raises it after _kSignalLostAfter if no frame
+      _signalLost = false;
       _status = 'Камера ${cam.host} подключена';
     });
 
@@ -258,20 +319,15 @@ class _HomePageState extends State<HomePage> {
     _watchdog?.cancel();
     _watchdog = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted || _player == null) return;
-      if (_gotFrame) {
-        // Frames are flowing -> healthy.
-        _restartCount = 0;
-        if (_signalLost) setState(() => _signalLost = false);
-        return;
-      }
-      final elapsed = DateTime.now().difference(_openedAt);
-      if (elapsed >= _kNoFrameTimeout) {
-        // Stream never produced a frame -> retry.
+      // Once we've had a first frame, the stream is healthy — do nothing.
+      if (_gotFirstFrame) return;
+      final since = DateTime.now().difference(_openedAt);
+      if (since >= _kNoFrameTimeout) {
+        debugPrint('[cam] no first frame after ${since.inSeconds}s -> reopen');
         if (mounted) setState(() => _signalLost = true);
         _reopen();
-      } else if (elapsed >= _kSignalLostAfter) {
-        // Still connecting, no frame yet -> show "no signal".
-        if (!_signalLost) setState(() => _signalLost = true);
+      } else if (since >= _kSignalLostAfter && !_signalLost) {
+        if (mounted) setState(() => _signalLost = true);
       }
     });
   }
@@ -279,6 +335,7 @@ class _HomePageState extends State<HomePage> {
   Future<void> _reopen() async {
     if (_reopening || _player == null || _camera == null) return;
     if (_restartCount >= _kMaxRestarts) {
+      debugPrint('[cam] max restarts reached, giving up');
       if (mounted) {
         setState(() {
           _signalLost = true;
@@ -289,14 +346,15 @@ class _HomePageState extends State<HomePage> {
     }
     _reopening = true;
     _restartCount += 1;
+    _openedAt = DateTime.now();
+    _gotFirstFrame = false;
+    debugPrint('[cam] reopen #$_restartCount');
     if (mounted) setState(() => _status = 'Перезапуск потока…');
     try {
-      _openedAt = DateTime.now();
-      _gotFrame = false;
       if (mounted) setState(() => _signalLost = true);
       await _player!.open(Media(_camera!.rtspUrl()));
-    } catch (_) {
-      // ignore; watchdog / error listener will retry
+    } catch (e) {
+      debugPrint('[cam] reopen error: $e');
     } finally {
       _reopening = false;
     }
@@ -329,19 +387,32 @@ class _HomePageState extends State<HomePage> {
               children: [
                 Expanded(
                   flex: 2,
-                  child: DropdownButton<String>(
-                    isExpanded: true,
-                    hint: const Text('Выберите камеру'),
-                    value: _selectedIp,
-                    items: [
-                      for (final ip in _cameras)
-                        DropdownMenuItem(
-                          value: ip,
-                          child: Text(_displayName(ip),
-                              overflow: TextOverflow.ellipsis),
-                        ),
-                    ],
-                    onChanged: _scanning ? null : _onCameraSelected,
+                  child: InkWell(
+                    onTap: _scanning ? null : _pickCamera,
+                    child: InputDecorator(
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        contentPadding:
+                            EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        border: OutlineInputBorder(),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              (() {
+                                final sel = _selectedIp;
+                                return sel == null
+                                    ? 'Выберите камеру'
+                                    : _displayName(sel);
+                              })(),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const Icon(Icons.arrow_drop_down),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
                 IconButton(
@@ -359,6 +430,11 @@ class _HomePageState extends State<HomePage> {
                   onPressed: _scanning ? null : _scanSubnetDialog,
                   icon: const Icon(Icons.add),
                   tooltip: 'Сканировать подсеть (VPN)',
+                ),
+                IconButton(
+                  onPressed: _scanning ? null : _deepScan,
+                  icon: const Icon(Icons.radar),
+                  tooltip: 'Глубокий поиск 192.168.0.0/16 (VPN)',
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -426,6 +502,118 @@ class _HomePageState extends State<HomePage> {
             onStatus: (s) => setState(() => _status = s),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Full-screen camera picker with a search field. Used instead of a dropdown so
+/// the full IP address (and custom name) of every camera is visible even when
+/// there are dozens of results from a deep VPN scan.
+class _CameraPickerDialog extends StatefulWidget {
+  final List<String> cameras;
+  final Map<String, String> names;
+  final String? selectedIp;
+
+  const _CameraPickerDialog({
+    required this.cameras,
+    required this.names,
+    this.selectedIp,
+  });
+
+  @override
+  State<_CameraPickerDialog> createState() => _CameraPickerDialogState();
+}
+
+class _CameraPickerDialogState extends State<_CameraPickerDialog> {
+  final TextEditingController _ctrl = TextEditingController();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  String _label(String ip) {
+    final n = widget.names[ip];
+    return (n != null && n.isNotEmpty) ? '$n ($ip)' : ip;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _query.toLowerCase();
+    final list = widget.cameras.where((ip) {
+      if (q.isEmpty) return true;
+      return ip.contains(q) || _label(ip).toLowerCase().contains(q);
+    }).toList();
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 24),
+      child: SizedBox(
+        height: MediaQuery.of(context).size.height - 48,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+              child: Row(
+                children: [
+                  const Text('Выберите камеру',
+                      style:
+                          TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+                  const Spacer(),
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.of(context).pop(null),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: TextField(
+                controller: _ctrl,
+                onChanged: (v) => setState(() => _query = v),
+                decoration: const InputDecoration(
+                  prefixIcon: Icon(Icons.search),
+                  hintText: 'Поиск по IP или имени',
+                  isDense: true,
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: list.isEmpty
+                  ? const Center(child: Text('Ничего не найдено'))
+                  : ListView.builder(
+                      itemCount: list.length,
+                      itemBuilder: (ctx, i) {
+                        final ip = list[i];
+                        final selected = ip == widget.selectedIp;
+                        return ListTile(
+                          leading: Icon(
+                            selected
+                                ? Icons.radio_button_checked
+                                : Icons.radio_button_unchecked,
+                            color: selected ? Theme.of(context).colorScheme.primary : null,
+                          ),
+                          title: Text(_label(ip)),
+                          subtitle: Text(ip,
+                              style: const TextStyle(fontSize: 12)),
+                          onTap: () => Navigator.of(context).pop(ip),
+                        );
+                      },
+                    ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(8),
+              child: Text(
+                'Всего: ${widget.cameras.length}',
+                style: const TextStyle(color: Colors.grey, fontSize: 12),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

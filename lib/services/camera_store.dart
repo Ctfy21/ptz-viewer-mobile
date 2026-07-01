@@ -15,6 +15,7 @@ class Credentials {
 
 const String _kPrefix = 'cam_';
 const String _kNamePrefix = 'camname_';
+const String _kSubnetsKey = 'ptz_subnets';
 
 class CameraStore {
   static Future<Map<String, Credentials>> loadAll() async {
@@ -62,5 +63,25 @@ class CameraStore {
     } else {
       await prefs.setString('$_kNamePrefix$ip', name);
     }
+  }
+
+  /// Persisted /24 subnet prefixes ("a.b.c") to scan on every refresh — used to
+  /// remember remote LANs behind a full-tunnel VPN after a deep scan or a
+  /// manual "+" entry, so the user doesn't have to re-enter them each time.
+  static Future<List<String>> loadSubnets() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getStringList(_kSubnetsKey) ?? <String>[];
+  }
+
+  static Future<void> addSubnet(String prefix) async {
+    final prefs = await SharedPreferences.getInstance();
+    final set = <String>{...(prefs.getStringList(_kSubnetsKey) ?? <String>[]), prefix};
+    await prefs.setStringList(_kSubnetsKey, set.toList());
+  }
+
+  static Future<void> removeSubnet(String prefix) async {
+    final prefs = await SharedPreferences.getInstance();
+    final set = <String>{...(prefs.getStringList(_kSubnetsKey) ?? <String>[])}..remove(prefix);
+    await prefs.setStringList(_kSubnetsKey, set.toList());
   }
 }
