@@ -13,13 +13,26 @@ const int _kMaxConcurrent = 50;
 /// interface's /24 subnet is scanned.
 Future<List<String>> scan() async {
   final ips = await _localIps();
-  if (ips.isEmpty) return [];
-  final subnets = <String>{};
+  final prefixes = <String>{};
   for (final ip in ips) {
-    subnets.add(ip.split('.').sublist(0, 3).join('.'));
+    final p = prefixOf(ip);
+    if (p != null) prefixes.add(p);
   }
+  return _scanPrefixes(prefixes.toList());
+}
+
+/// Scan a specific /24 subnet, entered as any IP in it (e.g. "10.8.0.1")
+/// or as a prefix/"CIDR" ("10.8.0" / "10.8.0.0/24"). Use this for VPN
+/// subnets that auto-detection missed.
+Future<List<String>> scanSubnet(String ipOrPrefix) {
+  final p = prefixOf(ipOrPrefix);
+  if (p == null) return Future.value(<String>[]);
+  return _scanPrefixes([p]);
+}
+
+Future<List<String>> _scanPrefixes(List<String> prefixes) async {
   final hosts = <String>[];
-  for (final prefix in subnets) {
+  for (final prefix in prefixes) {
     for (int i = 1; i <= 254; i++) {
       hosts.add('$prefix.$i');
     }
@@ -30,6 +43,16 @@ Future<List<String>> scan() async {
   });
   found.sort(_ipCompare);
   return found;
+}
+
+/// "10.8.0.1" / "10.8.0.0/24" / "10.8.0" -> "10.8.0". null if not parseable.
+String? prefixOf(String input) {
+  final s = input.split('/').first.trim();
+  final parts = s.split('.').where((p) => p.isNotEmpty).toList();
+  if (parts.length < 3) return null;
+  final first3 = parts.sublist(0, 3);
+  if (first3.any((p) => int.tryParse(p) == null)) return null;
+  return first3.join('.');
 }
 
 /// All LAN IPv4 addresses across all interfaces (Wi-Fi + VPN), no permissions.

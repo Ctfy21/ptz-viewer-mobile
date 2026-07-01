@@ -10,8 +10,8 @@ import '../services/hikvision.dart';
 import 'credentials_dialog.dart';
 import 'ptz_panel.dart';
 
-const Duration _kBufferingTimeout = Duration(seconds: 10);
-const Duration _kNoFrameTimeout = Duration(seconds: 15);
+const Duration _kSignalLostAfter = Duration(seconds: 3);
+const Duration _kNoFrameTimeout = Duration(seconds: 20);
 const int _kMaxRestarts = 5;
 
 class HomePage extends StatefulWidget {
@@ -32,16 +32,11 @@ class _HomePageState extends State<HomePage> {
   Player? _player;
   VideoController? _controller;
 
-  StreamSubscription<bool>? _playingSub;
-  StreamSubscription<bool>? _bufferingSub;
   StreamSubscription<bool>? _completedSub;
   StreamSubscription<VideoParams>? _videoParamsSub;
   StreamSubscription<String>? _errorSub;
 
   Timer? _watchdog;
-  bool _isPlaying = false;
-  bool _isBuffering = false;
-  DateTime? _bufferingSince;
   DateTime _openedAt = DateTime.now();
   bool _gotFrame = false;
   int _restartCount = 0;
@@ -58,8 +53,6 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _watchdog?.cancel();
-    _playingSub?.cancel();
-    _bufferingSub?.cancel();
     _completedSub?.cancel();
     _videoParamsSub?.cancel();
     _errorSub?.cancel();
@@ -75,6 +68,18 @@ class _HomePageState extends State<HomePage> {
   String _displayName(String ip) {
     final n = _names[ip];
     return (n != null && n.isNotEmpty) ? '$n ($ip)' : ip;
+  }
+
+  int _ipSort(String a, String b) {
+    final pa = a.split('.').map(int.tryParse).toList();
+    final pb = b.split('.').map(int.tryParse).toList();
+    for (int i = 0; i < 4; i++) {
+      final x = (pa.length > i ? pa[i] : 0) ?? 0;
+      final y = (pb.length > i ? pb[i] : 0) ?? 0;
+      final c = x.compareTo(y);
+      if (c != 0) return c;
+    }
+    return 0;
   }
 
   Future<void> _scan() async {
@@ -98,6 +103,51 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
+  Future<void> _scanSubnetDialog() async {
+    final ctrl = TextEditingController();
+    final input = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Сканировать подсеть'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          decoration:
+              const InputDecoration(hintText: '10.8.0.1  или  10.8.0.0/24'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(null),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            child: const Text('Сканировать'),
+          ),
+        ],
+      ),
+    );
+    if (input == null || input.isEmpty) return;
+    if (discovery.prefixOf(input) == null) {
+      setState(() => _status = 'Неверный формат IP/подсети');
+      return;
+    }
+    setState(() {
+      _scanning = true;
+      _status = 'Сканирование подсети...';
+    });
+    final found = await discovery.scanSubnet(input);
+    if (!mounted) return;
+    final merged = <String>{..._cameras, ...found}.toList()..sort(_ipSort);
+    setState(() {
+      _cameras = merged;
+      _scanning = false;
+      _status =
+          found.isEmpty ? 'В подсети камеры не найдены' : 'В подсети найдено: ${found.length}';
+    });
+  }
+
   Future<void> _onCameraSelected(String? ip) async {
     if (ip == null) return;
     setState(() => _selectedIp = ip);
@@ -117,37 +167,6 @@ class _HomePageState extends State<HomePage> {
         setState(() => _status = 'Отменено');
       }
     }
-  }
-
-  Future<void> _addManualIp() async {
-    final ctrl = TextEditingController();
-    final ip = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Подключиться по IP'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          keyboardType: TextInputType.number,
-          decoration: const InputDecoration(hintText: '192.168.1.64'),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(null),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
-            child: const Text('OK'),
-          ),
-        ],
-      ),
-    );
-    if (ip == null || ip.isEmpty) return;
-    if (!_cameras.contains(ip)) {
-      setState(() => _cameras = [..._cameras, ip]);
-    }
-    await _onCameraSelected(ip);
   }
 
   Future<void> _editCameraName() async {
@@ -199,21 +218,10 @@ class _HomePageState extends State<HomePage> {
       // Unknown options are harmless; playback still works.
     }
 
-    _isPlaying = false;
-    _isBuffering = false;
-    _bufferingSince = null;
     _gotFrame = false;
     _restartCount = 0;
     _reopening = false;
 
-    _playingSub = player.stream.playing.listen((b) {
-      _isPlaying = b;
-      if (b && mounted && _signalLost) setState(() => _signalLost = false);
-    });
-    _bufferingSub = player.stream.buffering.listen((b) {
-      _isBuffering = b;
-      _bufferingSince = b ? DateTime.now() : null;
-    });
     _completedSub = player.stream.completed.listen((c) {
       if (c) _reopen();
     });
@@ -239,7 +247,7 @@ class _HomePageState extends State<HomePage> {
       _camera = cam;
       _player = player;
       _controller = controller;
-      _signalLost = true;
+      _signalLost = false; // watchdog raises it after _kSignalLostAfter if no frame
       _status = 'Камера ${cam.host} подключена';
     });
 
@@ -250,28 +258,20 @@ class _HomePageState extends State<HomePage> {
     _watchdog?.cancel();
     _watchdog = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted || _player == null) return;
-      final now = DateTime.now();
-
-      // Healthy: playing and not buffering -> frames are flowing.
-      if (_isPlaying && !_isBuffering) {
+      if (_gotFrame) {
+        // Frames are flowing -> healthy.
         _restartCount = 0;
         if (_signalLost) setState(() => _signalLost = false);
         return;
       }
-
-      // No frame at all since open -> the stream never started; retry.
-      if (!_gotFrame && now.difference(_openedAt) >= _kNoFrameTimeout) {
+      final elapsed = DateTime.now().difference(_openedAt);
+      if (elapsed >= _kNoFrameTimeout) {
+        // Stream never produced a frame -> retry.
         if (mounted) setState(() => _signalLost = true);
         _reopen();
-        return;
-      }
-
-      // Stuck buffering -> network stall; retry.
-      if (_isBuffering &&
-          _bufferingSince != null &&
-          now.difference(_bufferingSince!) >= _kBufferingTimeout) {
-        if (mounted) setState(() => _signalLost = true);
-        _reopen();
+      } else if (elapsed >= _kSignalLostAfter) {
+        // Still connecting, no frame yet -> show "no signal".
+        if (!_signalLost) setState(() => _signalLost = true);
       }
     });
   }
@@ -293,11 +293,10 @@ class _HomePageState extends State<HomePage> {
     try {
       _openedAt = DateTime.now();
       _gotFrame = false;
-      _isBuffering = false;
-      _bufferingSince = null;
+      if (mounted) setState(() => _signalLost = true);
       await _player!.open(Media(_camera!.rtspUrl()));
     } catch (_) {
-      // ignore; watchdog will retry
+      // ignore; watchdog / error listener will retry
     } finally {
       _reopening = false;
     }
@@ -306,10 +305,6 @@ class _HomePageState extends State<HomePage> {
   Future<void> _teardownPlayer() async {
     _watchdog?.cancel();
     _watchdog = null;
-    await _playingSub?.cancel();
-    _playingSub = null;
-    await _bufferingSub?.cancel();
-    _bufferingSub = null;
     await _completedSub?.cancel();
     _completedSub = null;
     await _videoParamsSub?.cancel();
@@ -358,12 +353,12 @@ class _HomePageState extends State<HomePage> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.refresh),
-                  tooltip: 'Обновить',
+                  tooltip: 'Обновить (авто-поиск)',
                 ),
                 IconButton(
-                  onPressed: _scanning ? null : _addManualIp,
+                  onPressed: _scanning ? null : _scanSubnetDialog,
                   icon: const Icon(Icons.add),
-                  tooltip: 'Подключиться по IP вручную',
+                  tooltip: 'Сканировать подсеть (VPN)',
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -406,7 +401,10 @@ class _HomePageState extends State<HomePage> {
                   : Stack(
                       fit: StackFit.expand,
                       children: [
-                        Video(controller: _controller!),
+                        Video(
+                          controller: _controller!,
+                          controls: NoVideoControls,
+                        ),
                         if (_signalLost)
                           const Positioned(
                             left: 8,
