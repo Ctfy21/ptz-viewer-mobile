@@ -16,6 +16,7 @@ class Credentials {
 const String _kPrefix = 'cam_';
 const String _kNamePrefix = 'camname_';
 const String _kSubnetsKey = 'ptz_subnets';
+const String _kManualIpsKey = 'ptz_manual_ips';
 
 class CameraStore {
   static Future<Map<String, Credentials>> loadAll() async {
@@ -65,6 +66,19 @@ class CameraStore {
       await prefs.remove('$_kNamePrefix$ip');
     } else {
       await prefs.setString('$_kNamePrefix$ip', name);
+    }
+  }
+
+  static Future<List<String>> loadManualIps() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getStringList(_kManualIpsKey) ?? const [];
+  }
+
+  static Future<void> rememberManualIp(String ip) async {
+    final prefs = await SharedPreferences.getInstance();
+    final ips = prefs.getStringList(_kManualIpsKey) ?? [];
+    if (!ips.contains(ip)) {
+      await prefs.setStringList(_kManualIpsKey, [...ips, ip]);
     }
   }
 

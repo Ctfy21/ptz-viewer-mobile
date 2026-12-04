@@ -7,6 +7,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import '../services/camera_store.dart';
 import '../services/discovery.dart' as discovery;
 import '../services/hikvision.dart';
+import 'camera_ip_dialog.dart';
 import 'credentials_dialog.dart';
 import 'ptz_panel.dart';
 
@@ -19,7 +20,9 @@ const Duration _kNoFrameTimeout = Duration(seconds: 15);
 const int _kMaxRestarts = 5;
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key});
+  final Future<List<String>> Function() scan;
+
+  const HomePage({super.key, this.scan = discovery.scan});
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -28,10 +31,10 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   List<String> _cameras = [];
   Map<String, String> _names = {}; // ip -> custom name
-  String? _selectedIp;
   HikvisionCamera? _camera;
   String _status = 'Готово';
   bool _scanning = false;
+  bool _connecting = false;
 
   Player? _player;
   VideoController? _controller;
@@ -87,22 +90,20 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _scan() async {
+    final previousCamera = _camera;
     setState(() {
       _scanning = true;
       _status = 'Поиск камер...';
     });
-    final cams = await discovery.scan();
+    final cams = await widget.scan();
     if (!mounted) return;
     setState(() {
       _cameras = cams;
       _scanning = false;
-      if (cams.isEmpty) {
-        _status = 'Камеры не найдены';
-      } else {
-        _status = 'Найдено камер: ${cams.length}';
-        if (_selectedIp != null && !cams.contains(_selectedIp)) {
-          _selectedIp = null;
-        }
+      if (_camera == previousCamera) {
+        _status = cams.isEmpty
+            ? 'Поиск не нашёл камер'
+            : 'Найдено камер: ${cams.length}';
       }
     });
   }
@@ -133,11 +134,12 @@ class _HomePageState extends State<HomePage> {
         ],
       ),
     );
-    if (input == null || input.isEmpty) return;
+    if (!mounted || input == null || input.isEmpty) return;
     if (discovery.prefixOf(input) == null) {
       setState(() => _status = 'Неверный формат IP/подсети');
       return;
     }
+    final previousCamera = _camera;
     setState(() {
       _scanning = true;
       _status = 'Сканирование подсети...';
@@ -146,13 +148,16 @@ class _HomePageState extends State<HomePage> {
     if (!mounted) return;
     final pfx = discovery.prefixOf(input);
     if (pfx != null) await CameraStore.addSubnet(pfx);
+    if (!mounted) return;
     final merged = <String>{..._cameras, ...found}.toList()..sort(_ipSort);
     setState(() {
       _cameras = merged;
       _scanning = false;
-      _status = found.isEmpty
-          ? 'В подсети камеры не найдены (подсеть сохранена)'
-          : 'В подсети найдено: ${found.length} (сохранено)';
+      if (_camera == previousCamera) {
+        _status = found.isEmpty
+            ? 'В подсети камеры не найдены (подсеть сохранена)'
+            : 'В подсети найдено: ${found.length} (сохранено)';
+      }
     });
   }
 
@@ -161,6 +166,7 @@ class _HomePageState extends State<HomePage> {
   /// detected). The /24 of every found camera is persisted so later refreshes
   /// re-scan only those subnets (fast) instead of the whole /16.
   Future<void> _deepScan() async {
+    final previousCamera = _camera;
     setState(() {
       _scanning = true;
       _status = 'Глубокий поиск 192.168.0.0/16…';
@@ -171,47 +177,63 @@ class _HomePageState extends State<HomePage> {
       final pfx = discovery.prefixOf(ip);
       if (pfx != null) await CameraStore.addSubnet(pfx);
     }
+    if (!mounted) return;
     final merged = <String>{..._cameras, ...found}.toList()..sort(_ipSort);
     setState(() {
       _cameras = merged;
       _scanning = false;
-      _status = found.isEmpty
-          ? 'Камеры не найдены'
-          : 'Найдено камер: ${merged.length}';
+      if (_camera == previousCamera) {
+        _status = found.isEmpty
+            ? 'Камеры не найдены'
+            : 'Найдено камер: ${merged.length}';
+      }
     });
   }
 
   Future<void> _pickCamera() async {
-    if (_cameras.isEmpty) return;
+    final manualIps = await CameraStore.loadManualIps();
+    if (!mounted) return;
+    final cameras = {..._cameras, ...manualIps}.toList()..sort(_ipSort);
     final ip = await showDialog<String>(
       context: context,
       builder: (ctx) => _CameraPickerDialog(
-        cameras: _cameras,
+        cameras: cameras,
         names: _names,
-        selectedIp: _selectedIp,
+        selectedIp: _camera?.host,
       ),
     );
-    if (ip != null) _onCameraSelected(ip);
+    if (mounted && ip != null) await _onCameraSelected(ip);
   }
 
-  Future<void> _onCameraSelected(String? ip) async {
-    if (ip == null) return;
-    setState(() => _selectedIp = ip);
-    final cached = await CameraStore.get(ip);
-    if (!mounted) return;
-    if (cached != null) {
-      _setCamera(HikvisionCamera(ip, cached.user, cached.password));
-    } else {
-      final cam = await showDialog<HikvisionCamera>(
-        context: context,
-        builder: (ctx) => CredentialsDialog(ip: ip),
-      );
+  Future<void> _enterCameraIp() async {
+    final ip = await showDialog<String>(
+      context: context,
+      builder: (_) => const CameraIpDialog(),
+    );
+    if (mounted && ip != null) await _onCameraSelected(ip, rememberIp: true);
+  }
+
+  Future<void> _onCameraSelected(String ip, {bool rememberIp = false}) async {
+    if (_connecting) return;
+    setState(() => _connecting = true);
+    try {
+      final cached = await CameraStore.get(ip);
       if (!mounted) return;
-      if (cam != null) {
-        _setCamera(cam);
-      } else {
+      final cam = cached != null
+          ? HikvisionCamera(ip, cached.user, cached.password)
+          : await showDialog<HikvisionCamera>(
+              context: context,
+              builder: (_) => CredentialsDialog(ip: ip),
+            );
+      if (!mounted) return;
+      if (cam == null) {
         setState(() => _status = 'Отменено');
+        return;
       }
+      if (rememberIp) await CameraStore.rememberManualIp(ip);
+      if (mounted) await _setCamera(cam);
+    } finally {
+      if (mounted) setState(() => _connecting = false);
     }
   }
 
@@ -385,7 +407,16 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('PTZ Viewer')),
+      appBar: AppBar(
+        title: const Text('PTZ Viewer'),
+        actions: [
+          TextButton.icon(
+            onPressed: _connecting ? null : _enterCameraIp,
+            icon: const Icon(Icons.videocam_outlined),
+            label: const Text('Ввести IP'),
+          ),
+        ],
+      ),
       body: SafeArea(
         top: false,
         bottom: true,
@@ -398,7 +429,7 @@ class _HomePageState extends State<HomePage> {
                   Expanded(
                     flex: 2,
                     child: InkWell(
-                      onTap: _scanning ? null : _pickCamera,
+                      onTap: _scanning || _connecting ? null : _pickCamera,
                       child: InputDecorator(
                         decoration: const InputDecoration(
                           isDense: true,
@@ -413,7 +444,7 @@ class _HomePageState extends State<HomePage> {
                             Expanded(
                               child: Text(
                                 (() {
-                                  final sel = _selectedIp;
+                                  final sel = _camera?.host;
                                   return sel == null
                                       ? 'Выберите камеру'
                                       : _displayName(sel);
