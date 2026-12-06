@@ -230,6 +230,12 @@ class _HomePageState extends State<HomePage> {
         setState(() => _status = 'Отменено');
         return;
       }
+      if (cached != null && !await cam.checkAuth()) {
+        if (mounted) {
+          setState(() => _status = cam.authError ?? 'Ошибка авторизации');
+        }
+        return;
+      }
       if (rememberIp) await CameraStore.rememberManualIp(ip);
       if (mounted) await _setCamera(cam);
     } finally {
@@ -338,7 +344,7 @@ class _HomePageState extends State<HomePage> {
       _player = player;
       _controller = controller;
       _signalLost = false;
-      _status = 'Камера ${cam.host} подключена';
+      _status = 'Камера ${cam.host} подключена (${cam.protocol})';
     });
 
     _startWatchdog();

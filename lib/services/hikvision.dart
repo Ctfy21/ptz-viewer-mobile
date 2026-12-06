@@ -5,11 +5,13 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
+import 'onvif.dart';
+
 const Duration _kAuthTimeout = Duration(seconds: 5);
 const Duration _kControlTimeout = Duration(seconds: 2);
 
 const String _kNoChallenge =
-    'Авторизация отключена или это не камера Hikvision';
+    'Устройство не поддерживает Hikvision ISAPI или ONVIF';
 const String _kUnreachable = 'Камера недоступна — проверьте сеть';
 const String _kBadCreds = 'Неверный логин или пароль';
 
@@ -21,24 +23,29 @@ class HikvisionCamera {
 
   /// Last auth failure reason (set by [checkAuth]); null on success / not tried.
   String? authError;
+  OnvifCamera? _onvif;
 
   HikvisionCamera(this.host, this.user, this.password, {this.channel = 1});
+
+  String get protocol => _onvif == null ? 'Hikvision' : 'ONVIF';
 
   String get _base => 'http://$host';
   String get _deviceInfoPath => '/ISAPI/System/deviceInfo';
 
-  /// RTSP substream URL: channel N + stream 2 -> "N02" (e.g. 102).
+  /// Hikvision substream or the URI supplied by an ONVIF camera.
   String rtspUrl({int stream = 2}) {
+    final onvif = _onvif;
+    if (onvif != null) return onvif.rtspUrl();
     final u = Uri.encodeComponent(user);
     final p = Uri.encodeComponent(password);
     final st = stream.toString().padLeft(2, '0');
     return 'rtsp://$u:$p@$host:554/Streaming/Channels/$channel$st';
   }
 
-  /// Mirrors desktop check_auth: probe without auth, require 401, then send
-  /// credentials and accept only 200. Sets [authError] on any failure.
+  /// Uses Hikvision ISAPI first and falls back to ONVIF for other cameras.
   Future<bool> checkAuth() async {
     authError = null;
+    _onvif = null;
     http.Response probe;
     try {
       probe = await http
@@ -49,7 +56,12 @@ class HikvisionCamera {
       return false;
     }
     if (probe.statusCode != 401) {
-      authError = _kNoChallenge;
+      final onvif = OnvifCamera(host, user, password);
+      if (await onvif.connect()) {
+        _onvif = onvif;
+        return true;
+      }
+      authError = onvif.authError ?? _kNoChallenge;
       return false;
     }
     http.Response r;
@@ -69,22 +81,32 @@ class HikvisionCamera {
   }
 
   Future<void> ptzContinuous(int pan, int tilt, int zoom) {
+    final onvif = _onvif;
+    if (onvif != null) return onvif.ptzContinuous(pan, tilt, zoom);
     return _put(
       '/ISAPI/PTZCtrl/channels/$channel/continuous',
       '<PTZData><pan>$pan</pan><tilt>$tilt</tilt><zoom>$zoom</zoom></PTZData>',
     );
   }
 
-  Future<void> ptzStop() => ptzContinuous(0, 0, 0);
+  Future<void> ptzStop() {
+    final onvif = _onvif;
+    return onvif == null ? ptzContinuous(0, 0, 0) : onvif.ptzStop();
+  }
 
   Future<void> focus(int value) {
+    final onvif = _onvif;
+    if (onvif != null) return onvif.focus(value);
     return _put(
       '/ISAPI/System/Video/inputs/channels/$channel/focus',
       '<FocusData><focus>$value</focus></FocusData>',
     );
   }
 
-  Future<void> focusStop() => focus(0);
+  Future<void> focusStop() {
+    final onvif = _onvif;
+    return onvif == null ? focus(0) : onvif.focusStop();
+  }
 
   Future<void> _put(String path, String body) {
     return _digestRequest('PUT', path, body: body).timeout(_kControlTimeout);

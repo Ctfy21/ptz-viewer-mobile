@@ -7,14 +7,15 @@ import 'package:http/http.dart' as http;
 import 'package:network_info_plus/network_info_plus.dart';
 
 import 'camera_store.dart';
+import 'onvif.dart';
 
 const Duration _kConnectTimeout = Duration(milliseconds: 300);
 const Duration _kHttpTimeout = Duration(seconds: 1);
 const int _kMaxConcurrent = 50;
 
-/// Discover Hikvision cameras across every local LAN interface — including
-/// VPN tunnels (SSTP/OpenVPN/WireGuard/Tailscale), not just Wi-Fi. Each
-/// interface's /24 subnet is scanned.
+/// Discover Hikvision and ONVIF cameras across every local LAN interface —
+/// including VPN tunnels (SSTP/OpenVPN/WireGuard/Tailscale), not just Wi-Fi.
+/// Each interface's /24 subnet is scanned.
 Future<List<String>> scan() async {
   final ips = await _localIps();
   debugPrint('[scan] local ips: $ips');
@@ -94,7 +95,7 @@ Future<List<String>> _scanPrefixes(
   }
   final found = <String>[];
   await _runPool(hosts, concurrency, (String ip) async {
-    if (await _isOpen(ip, connectTimeout) && await _isHikvision(ip)) {
+    if (await _isOpen(ip, connectTimeout) && await _isSupportedCamera(ip)) {
       found.add(ip);
     }
   });
@@ -190,7 +191,7 @@ Future<bool> _isOpen(String ip, [Duration timeout = _kConnectTimeout]) async {
   }
 }
 
-Future<bool> _isHikvision(String ip) async {
+Future<bool> _isSupportedCamera(String ip) async {
   try {
     final r = await http
         .get(Uri.parse('http://$ip/ISAPI/System/deviceInfo'))
@@ -202,10 +203,10 @@ Future<bool> _isHikvision(String ip) async {
       return true;
     }
     if (r.statusCode == 200 && _looksLikeIsapi(r)) return true;
-    return false;
   } catch (_) {
     return false;
   }
+  return OnvifCamera.probe(ip, timeout: _kHttpTimeout);
 }
 
 bool _looksLikeIsapi(http.Response r) {
